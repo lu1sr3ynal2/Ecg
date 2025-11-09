@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>ECG Educativo — Resaltado Preciso</title>
+<style>
+  :root{
+    --bg:#f6f6f8; --card:#fff;
+    --grid-light:#ffdede; --grid-strong:#ff6b6b;
+    --muted:#222; --btn:#0077cc;
+    --color-P:#2f7bd9;  /* azul */
+    --color-PQ:#1fb3c6; /* cian */
+    --color-Q:#7a4bd9;  /* violeta */
+    --color-R:#d93b2f;  /* rojo */
+    --color-S:#d94b9b;  /* fucsia */
+    --color-ST:#f08b2d; /* naranja */
+    --color-T:#2db34a;  /* verde */
+    --color-ISO:#9aa0a6;/* gris */
+  }
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,Arial;background:var(--bg);color:var(--muted)}
+  .wrap{max-width:1200px;margin:14px auto;padding:12px}
+  header{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+  h1{margin:0;font-size:18px}
+  .edu-bar{
+    display:flex;align-items:center;gap:12px;padding:10px;border-radius:10px;background:var(--card);
+    border:1px solid #e6e6e9;box-shadow:0 2px 6px rgba(0,0,0,0.03);
+  }
+  .edu-color{width:16px;height:16px;border-radius:4px;flex-shrink:0}
+  .edu-title{font-weight:600}
+  .edu-desc{font-size:13px;color:#555}
+  .controls{display:flex;gap:10px;align-items:center;margin-top:8px;flex-wrap:wrap}
+  .controls > *{display:inline-flex;align-items:center;gap:8px}
+  select,input[type=range]{padding:8px;border-radius:8px;border:1px solid #ddd;background:#fff}
+  button.btn{padding:8px 10px;border-radius:8px;border:0;background:var(--btn);color:#fff;cursor:pointer}
+  .card{background:var(--card);padding:10px;border-radius:10px;border:1px solid #e6e6e9;margin-top:12px}
+  #canvasWrap{position:relative}
+  canvas{display:block;width:100%;height:360px;border-radius:6px;background:linear-gradient(180deg,#fff,#fbfbfc)}
+  .legend{font-size:13px;color:#444;margin-top:8px}
+  .note{font-size:12px;color:#666;margin-left:auto}
+  .label-small{font-size:12px;color:#666;margin-top:6px}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>ECG Educativo — Resaltado Preciso</h1>
+
+      <div id="eduBar" class="edu-bar" aria-live="polite">
+        <div id="eduColor" class="edu-color" style="background:var(--color-ISO)"></div>
+        <div>
+          <div id="eduTitle" class="edu-title">Pasa el cursor sobre el trazado para aprender</div>
+          <div id="eduDesc" class="edu-desc">Coloca el cursor sobre una onda para verla destacada y su explicación aquí.</div>
+        </div>
+        <div class="note">ECG en movimiento — resaltado local y preciso</div>
+      </div>
+
+      <div class="controls">
+        <div><button id="playBtn" class="btn">⏯ Pausar</button></div>
+
+        <div>
+          <label style="font-size:13px">Ritmo</label>
+          <select id="rhythm">
+            <option value="sinusal">Sinusal</option>
+            <option value="taquicardia">Taquicardia sinusal</option>
+            <option value="bradicardia">Bradicardia sinusal</option>
+            <option value="fa">Fibrilación auricular (FA)</option>
+            <option value="flutter">Flutter auricular</option>
+            <option value="avblock1">Bloqueo AV 1º grado</option>
+            <option value="avblock3">Bloqueo AV completo</option>
+            <option value="tv">Taquicardia ventricular (TV)</option>
+            <option value="fv">Fibrilación ventricular (FV)</option>
+          </select>
+        </div>
+
+        <div>
+          <label style="font-size:13px">BPM <span id="hrVal">60</span></label>
+          <input id="hr" type="range" min="30" max="180" value="60" style="width:160px">
+        </div>
+
+        <div>
+          <label style="font-size:13px">Ampl. <span id="ampVal">1.0</span></label>
+          <input id="amp" type="range" min="0.4" max="2.0" step="0.05" value="1.0" style="width:140px">
+        </div>
+
+        <div>
+          <label style="font-size:13px">Ruido <span id="noiseVal">0.03</span></label>
+          <input id="noise" type="range" min="0" max="0.12" step="0.005" value="0.03" style="width:140px">
+        </div>
+      </div>
+    </header>
+
+    <div class="card">
+      <div id="canvasWrap">
+        <canvas id="ecgCanvas" width="1100" height="360"></canvas>
+        <div class="label-small">Resaltado quirúrgico: sólo la sección local bajo el cursor se colorea.</div>
+      </div>
+    </div>
+  </div>
+
+<script>
+/* ECG Educativo — Resaltado preciso local
+   Cambios principales:
+   - Cuando el cursor se mueve, se identifica la onda en esa X (fase local)
+   - Se expande solo localmente izquierda/derecha hasta que deje de ser la misma onda
+   - Se pinta únicamente ese fragmento contiguo (sin pintar otras ocurrencias)
+   - Barra superior adopta color de la onda
+*/
+
+// --- Canvas y UI
+const canvas = document.getElementById('ecgCanvas');
+const ctx = canvas.getContext('2d', {alpha:false});
+const W = canvas.width, H = canvas.height;
+
+const playBtn = document.getElementById('playBtn');
+const rhythmSelect = document.getElementById('rhythm');
+const hrSlider = document.getElementById('hr');
+const ampSlider = document.getElementById('amp');
+const noiseSlider = document.getElementById('noise');
+const hrVal = document.getElementById('hrVal');
+const ampVal = document.getElementById('ampVal');
+const noiseVal = document.getElementById('noiseVal');
+
+const eduColor = document.getElementById('eduColor');
+const eduTitle = document.getElementById('eduTitle');
+const eduDesc = document.getElementById('eduDesc');
+
+let running = true;
+let HR = Number(hrSlider.value);
+let amplitude = Number(ampSlider.value);
+let noiseLevel = Number(noiseSlider.value);
+let currentRhythm = rhythmSelect.value;
+
+// --- sampling / buffer
+const internalSampleRate = 1000; // Hz
+const pixelsPerSecond = 140;
+let buffer = new Float32Array(W).fill(0);
+let bufferPhase = new Float32Array(W).fill(0);
+let phase = 0;
+const twoPI = Math.PI * 2;
+
+// --- waveform canonical angles (didactic)
+const angRel = { P:0.08*twoPI, Q:0.22*twoPI, R:0.26*twoPI, S:0.29*twoPI, T:0.45*twoPI };
+
+// --- morph presets
+const morphPresets = {
+  sinusal:{noP:0, wideQRS:0, flutter:0, separateP:0},
+  taquicardia:{noP:0, wideQRS:0, flutter:0, separateP:0},
+  bradicardia:{noP:0, wideQRS:0, flutter:0, separateP:0},
+  fa:{noP:1, wideQRS:0, flutter:0, separateP:0},
+  flutter:{noP:0, wideQRS:0, flutter:1, separateP:0},
+  avblock1:{noP:0, wideQRS:0, flutter:0, separateP:0},
+  avblock3:{noP:0, wideQRS:0, flutter:0, separateP:1},
+  tv:{noP:1, wideQRS:1, flutter:0, separateP:0},
+  fv:{noP:1, wideQRS:0, flutter:0, separateP:0}
+};
+let currentMorph = {...morphPresets.sinusal};
+let targetMorph = {...morphPresets.sinusal};
+let morphStart = 0;
+const morphDuration = 1000;
+
+// --- colors y labels
+const COLORS = {
+  P: getComputedStyle(document.documentElement).getPropertyValue('--color-P') || '#2f7bd9',
+  PQ: getComputedStyle(document.documentElement).getPropertyValue('--color-PQ') || '#1fb3c6',
+  Q: getComputedStyle(document.documentElement).getPropertyValue('--color-Q') || '#7a4bd9',
+  R: getComputedStyle(document.documentElement).getPropertyValue('--color-R') || '#d93b2f',
+  S: getComputedStyle(document.documentElement).getPropertyValue('--color-S') || '#d94b9b',
+  ST: getComputedStyle(document.documentElement).getPropertyValue('--color-ST') || '#f08b2d',
+  T: getComputedStyle(document.documentElement).getPropertyValue('--color-T') || '#2db34a',
+  ISO: getComputedStyle(document.documentElement).getPropertyValue('--color-ISO') || '#9aa0a6'
+};
+
+const LABELS = {
+  P: {title:'Onda P', desc:'Despolarización auricular (contracción de las aurículas).', color:COLORS.P},
+  PQ: {title:'Intervalo PR (PQ)', desc:'Conducción AV: del inicio de P al inicio del QRS.', color:COLORS.PQ},
+  Q: {title:'Onda Q', desc:'Deflexión negativa inicial de la despolarización ventricular.', color:COLORS.Q},
+  R: {title:'Onda R', desc:'Pico de la despolarización ventricular (positivo).', color:COLORS.R},
+  S: {title:'Onda S', desc:'Deflexión negativa posterior a R (final despolarización ventricular).', color:COLORS.S},
+  ST: {title:'Segmento ST', desc:'Intervalo isoeléctrico entre despolarización y repolarización.', color:COLORS.ST},
+  T: {title:'Onda T', desc:'Repolarización ventricular (relajación).', color:COLORS.T},
+  ISO: {title:'Línea isoeléctrica', desc:'Línea de base eléctrica (referencia).', color:COLORS.ISO}
+};
+
+// --- helpers
+function lerp(a,b,t){ return a + (b-a)*t; }
+function circGauss(phi, mu, sigma){
+  let d = phi - mu;
+  if(d > Math.PI) d -= twoPI;
+  if(d < -Math.PI) d += twoPI;
+  return Math.exp(-0.5 * (d*d) / (sigma*sigma));
+}
+
+// --- generar muestra desde fase y morph
+function sampleFromPhase(phi, morph){
+  const noP = morph.noP > 0.5;
+  const wideQ = morph.wideQRS;
+  const flutterW = morph.flutter;
+  const sepPW = morph.separateP;
+
+  const A_P = noP ? 0 : 0.12 * amplitude * (1 - 0.6*sepPW);
+  const A_Q = -0.08 * amplitude;
+  const A_R = 1.0 * amplitude;
+  const A_S = -0.25 * amplitude;
+  const A_T = 0.35 * amplitude;
+
+  const sigmaP = 0.09;
+  const sigmaQ = lerp(0.03,0.16, wideQ);
+  const sigmaR = lerp(0.03,0.16, wideQ);
+  const sigmaS = lerp(0.02,0.12, wideQ);
+  const sigmaT = 0.09;
+
+  let v = 0;
+  v += A_P * circGauss(phi, angRel.P, sigmaP);
+  v += A_Q * circGauss(phi, angRel.Q, sigmaQ);
+  v += A_R * circGauss(phi, angRel.R, sigmaR);
+  v += A_S * circGauss(phi, angRel.S, sigmaS);
+  v += A_T * circGauss(phi, angRel.T, sigmaT);
+
+  if(flutterW > 0.01 && isBetween(phi, angRel.P - 0.15, angRel.R + 0.03)){
+    v += 0.12 * amplitude * flutterW * Math.sin(12 * phi);
+  }
+  if(sepPW > 0.01){
+    const sepPhase = (angRel.P + 0.6) % twoPI;
+    v += 0.12 * amplitude * 0.9 * sepPW * circGauss(phi, sepPhase, sigmaP);
+  }
+  return v;
+}
+
+// --- dibujar cuadricula
+function drawGrid(){
+  ctx.fillStyle = '#fff'; ctx.fillRect(0,0,W,H);
+  const s = 10;
+  ctx.strokeStyle = '#ffdede'; ctx.lineWidth = 1; ctx.beginPath();
+  for(let x=0;x<=W;x+=s){ ctx.moveTo(x,0); ctx.lineTo(x,H); }
+  for(let y=0;y<=H;y+=s){ ctx.moveTo(0,y); ctx.lineTo(W,y); }
+  ctx.stroke();
+  ctx.strokeStyle = '#ff6b6b'; ctx.lineWidth = 1.2; ctx.beginPath();
+  for(let x=0;x<=W;x+=s*5){ ctx.moveTo(x,0); ctx.lineTo(x,H); }
+  for(let y=0;y<=H;y+=s*5){ ctx.moveTo(0,y); ctx.lineTo(W,y); }
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(0,0,0,0.04)'; ctx.lineWidth = 1; ctx.beginPath();
+  ctx.moveTo(0,H/2); ctx.lineTo(W,H/2); ctx.stroke();
+}
+
+// --- renderizar trazo y fragmento resaltado local
+function renderTrace(localIndices = null, localColor = null){
+  drawGrid();
+  // trazo principal fino
+  ctx.lineWidth = 1.0; ctx.strokeStyle = '#000'; ctx.beginPath();
+  for(let i=0;i<W;i++){
+    const v = buffer[i] ?? 0;
+    const y = H/2 - v * (H*0.28);
+    if(i===0) ctx.moveTo(i,y); else ctx.lineTo(i,y);
+  }
+  ctx.stroke();
+
+  // si hay indices locales, dibujar solo esa porción en color
+  if(localIndices && localIndices.length){
+    ctx.lineWidth = 2.6; ctx.strokeStyle = localColor || '#ff0';
+    ctx.beginPath();
+    for(let k=0;k<localIndices.length;k++){
+      const i = localIndices[k];
+      const v = buffer[i] ?? 0;
+      const y = H/2 - v * (H*0.28);
+      if(k===0) ctx.moveTo(i,y); else ctx.lineTo(i,y);
+    }
+    ctx.stroke();
+  }
+}
+
+// --- morph interpolation
+function updateMorph(){
+  if(!morphStart) return;
+  const now = performance.now();
+  const t = Math.min(1, (now - morphStart) / morphDuration);
+  for(const k of Object.keys(currentMorph)) currentMorph[k] = lerp(currentMorph[k], targetMorph[k], t);
+  if(t >= 1) morphStart = 0;
+}
+
+// --- producir samples y desplazar buffer
+function produceSamples(dt){
+  updateMorph();
+  if(!running) return;
+  const rr = Math.max(0.18, 60 / HR);
+  const omega = twoPI / rr;
+
+  const samplesToGen = Math.max(1, Math.round(internalSampleRate * dt));
+  const raw = new Float32Array(samplesToGen);
+  const phases = new Float32Array(samplesToGen);
+  for(let i=0;i<samplesToGen;i++){
+    phase += omega / internalSampleRate;
+    if(phase >= twoPI) phase -= twoPI;
+    const clean = sampleFromPhase(phase, currentMorph);
+    const noise = (Math.random()*2 - 1) * noiseLevel * amplitude;
+    raw[i] = clean + noise;
+    phases[i] = phase;
+  }
+
+  const pixelsToAdvance = Math.max(1, Math.floor(dt * pixelsPerSecond));
+  const spp = Math.max(1, Math.round(samplesToGen / pixelsToAdvance));
+  let idx = 0;
+  for(let p=0;p<pixelsToAdvance;p++){
+    for(let j=0;j<W-1;j++){ buffer[j] = buffer[j+1]; bufferPhase[j] = bufferPhase[j+1]; }
+    let acc=0, accPhase=0, cnt=0;
+    for(let k=0;k<spp && idx < samplesToGen;k++, idx++){ acc += raw[idx]; accPhase += phases[idx]; cnt++; }
+    buffer[W-1] = cnt ? acc/cnt : 0;
+    bufferPhase[W-1] = cnt ? accPhase/cnt : 0;
+  }
+}
+
+// --- identificar onda precisa en una fase
+function identifyWavePrecise(phi, morph){
+  const dP = angularDist(phi, angRel.P);
+  const dQ = angularDist(phi, angRel.Q);
+  const dR = angularDist(phi, angRel.R);
+  const dS = angularDist(phi, angRel.S);
+  const dT = angularDist(phi, angRel.T);
+
+  const thrP = 0.12, thrQ = 0.06, thrR = 0.08, thrS = 0.06, thrT = 0.14;
+
+  const vQ = sampleFromPhase(angRel.Q, morph);
+  const vR = sampleFromPhase(angRel.R, morph);
+  const vS = sampleFromPhase(angRel.S, morph);
+  const vP = sampleFromPhase(angRel.P, morph);
+  const vT = sampleFromPhase(angRel.T, morph);
+
+  if(morph.noP > 0.6){
+    if(dR < thrR && vR > 0) return {key:'R', label: LABELS.R};
+    if(dQ < thrQ && vQ < 0) return {key:'Q', label: LABELS.Q};
+    if(dS < thrS && vS < 0) return {key:'S', label: LABELS.S};
+    if(dT < thrT) return {key:'T', label: LABELS.T};
+    if(isBetween(phi, angRel.S + 0.02, angRel.T - 0.02)) return {key:'ST', label: LABELS.ST};
+    return {key:'ISO', label: LABELS.ISO};
+  }
+
+  if(dR < thrR && vR > 0) return {key:'R', label: LABELS.R};
+  if(dQ < thrQ && vQ < 0) return {key:'Q', label: LABELS.Q};
+  if(dS < thrS && vS < 0) return {key:'S', label: LABELS.S};
+  if(dP < thrP && Math.abs(vP) > 1e-6) return {key:'P', label: LABELS.P};
+  if(dT < thrT) return {key:'T', label: LABELS.T};
+  if(isBetween(phi, angRel.S + 0.02, angRel.T - 0.02)) return {key:'ST', label: LABELS.ST};
+  if(isBetween(phi, angRel.P + 0.02, angRel.Q - 0.02)) return {key:'PQ', label: LABELS.PQ};
+  return {key:'ISO', label: LABELS.ISO};
+}
+function angularDist(a,b){ let d = Math.abs(a-b); if(d > Math.PI) d = twoPI - d; return d; }
+function isBetween(phi,start,end){ const s=((start%twoPI)+twoPI)%twoPI; const e=((end%twoPI)+twoPI)%twoPI; const p=((phi%twoPI)+twoPI)%twoPI; if(s<e) return p>=s && p<=e; return p>=s || p<=e; }
+
+// --- EXPANSION LOCAL: a partir del índice xIndex expandir L y R mientras la onda (identifyWavePrecise) sea la misma
+function expandLocalSegment(xIndex){
+  if(xIndex < 0 || xIndex >= W) return [];
+  const centerPhase = bufferPhase[xIndex] ?? phase;
+  const centerInfo = identifyWavePrecise(centerPhase, currentMorph);
+  const key = centerInfo.key;
+  if(!key || key === 'ISO') return []; // no highlight
+  const indices = [xIndex];
+
+  // expand left
+  for(let i = xIndex - 1; i >= 0; i--){
+    const phi = bufferPhase[i];
+    if(phi === undefined) break;
+    const info = identifyWavePrecise(phi, currentMorph);
+    if(info.key === key) indices.unshift(i);
+    else break;
+  }
+  // expand right
+  for(let i = xIndex + 1; i < W; i++){
+    const phi = bufferPhase[i];
+    if(phi === undefined) break;
+    const info = identifyWavePrecise(phi, currentMorph);
+    if(info.key === key) indices.push(i);
+    else break;
+  }
+  return {indices, info:centerInfo};
+}
+
+// --- mouse handling: solo local highlight
+let localHighlight = null;
+canvas.addEventListener('mousemove', (ev)=>{
+  const rect = canvas.getBoundingClientRect();
+  const x = Math.round((ev.clientX - rect.left) * (canvas.width / rect.width));
+  if(x < 0 || x >= W){ localHighlight = null; resetEduBar(); return; }
+
+  // si bufferPhase[x] aun no tiene valores por la animación inicial, fallback a phase
+  const idx = x;
+  const seg = expandLocalSegment(idx);
+  if(seg && seg.indices && seg.indices.length){
+    localHighlight = seg.indices;
+    const info = seg.info;
+    // actualizar barra superior con color de la onda
+    eduColor.style.background = info.label.color;
+    eduTitle.textContent = info.label.title;
+    eduDesc.textContent = info.label.desc;
+  } else {
+    localHighlight = null;
+    resetEduBar();
+  }
+});
+canvas.addEventListener('mouseleave', ()=>{
+  localHighlight = null;
+  resetEduBar();
+});
+
+function resetEduBar(){
+  eduColor.style.background = COLORS.ISO;
+  eduTitle.textContent = 'Pasa el cursor sobre el trazado para aprender';
+  eduDesc.textContent = 'Coloca el cursor sobre una onda para verla destacada y su explicación aquí.';
+}
+
+// --- UI bindings
+hrSlider.addEventListener('input', ()=>{ HR = Number(hrSlider.value); hrVal.textContent = HR; });
+ampSlider.addEventListener('input', ()=>{ amplitude = Number(ampSlider.value); ampVal.textContent = amplitude.toFixed(2); });
+noiseSlider.addEventListener('input', ()=>{ noiseLevel = Number(noiseSlider.value); noiseVal.textContent = noiseLevel.toFixed(3); });
+
+playBtn.addEventListener('click', ()=>{
+  running = !running;
+  playBtn.textContent = running ? '⏯ Pausar' : '▶ Reanudar';
+});
+
+// rhythm change
+rhythmSelect.addEventListener('change', (e)=>{
+  const newR = e.target.value; currentRhythm = newR; targetMorph = {...morphPresets[newR]}; morphStart = performance.now();
+  if(newR === 'taquicardia' && HR < 100){ HR = 120; hrSlider.value = HR; hrVal.textContent = HR; }
+  if(newR === 'bradicardia' && HR > 60){ HR = 45; hrSlider.value = HR; hrVal.textContent = HR; }
+  if(newR === 'tv' && HR < 140){ HR = 160; hrSlider.value = HR; hrVal.textContent = HR; }
+  if(newR === 'fv'){ HR = 300; hrSlider.value = HR; hrVal.textContent = HR; }
+});
+
+// --- loop principal
+let lastTime = performance.now();
+function loop(now){
+  const dt = Math.min(0.05, (now - lastTime)/1000);
+  lastTime = now;
+  produceSamples(dt);
+
+  // render: si hay localHighlight dibujar solo esa porción
+  if(localHighlight && localHighlight.length){
+    // tomar color del primer índice (tiene la misma onda)
+    const firstPhi = bufferPhase[localHighlight[Math.floor(localHighlight.length/2)]] ?? phase;
+    const info = identifyWavePrecise(firstPhi, currentMorph);
+    renderTrace(localHighlight, info.label.color);
+  } else {
+    renderTrace(null, null);
+  }
+
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+</script>
+</body>
+</html>
